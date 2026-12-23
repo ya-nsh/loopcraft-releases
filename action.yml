@@ -1,0 +1,111 @@
+# loopcraft as a GitHub Action: review pull requests and triage issues with
+# the agent running headless. Use it as ya-nsh/loopcraft-releases@<tag>,
+# where <tag> is a release (v1.2.0): it installs that release's loopcraft,
+# its signature and checksum checked, and runs it. Docs:
+# https://github.com/ya-nsh/loopcraft-releases/blob/main/docs/github-action.md
+#
+# This file is published from loopcraft's source repository (DIST-06),
+# .github/releases-repo/action.yml there, on every push to its main
+# branch, and each release's tag is made on a commit holding the files
+# built from that release's own source; an edit made here is overwritten.
+# Its inputs are those of the source repository's action.yml, which builds
+# from source, plus version.
+name: loopcraft agent
+description: Review pull requests and triage issues with the loopcraft coding agent, headless and read-only.
+author: ya-nsh
+branding:
+  icon: eye
+  color: green
+
+inputs:
+  version:
+    description: "The loopcraft release to run (1.2.0). Default: the release this action is pinned to (@v1.2.0), else the latest."
+    default: ""
+  mode:
+    description: "review (a pull request: post a review comment) or triage (an issue: apply labels, post a comment)"
+    default: review
+  model:
+    description: "The model, as --model takes it (e.g. openrouter/anthropic/claude-sonnet-4.5). Default: loopcraft's."
+    default: ""
+  provider:
+    description: "The provider, as --provider takes it. Default: loopcraft's."
+    default: ""
+  thinking:
+    description: "The thinking level, as --thinking takes it."
+    default: ""
+  tools:
+    description: "The agent's tools, comma-separated, or none. Default: read-only (read,grep,find,ls)."
+    default: "read,grep,find,ls"
+  tier:
+    description: "loopcraft's tier. bare (the default) loads no extensions, hooks or MCP servers, which a pull request could bring."
+    default: bare
+  instructions:
+    description: "More instructions for the agent, added to the prompt (your review guidelines, label rules)."
+    default: ""
+  number:
+    description: "The pull request or issue number. Default: the one in the event that started the workflow."
+    default: ""
+  post:
+    description: "Post the comment and labels (true), or only set the outputs and the job summary (false)."
+    default: "true"
+  max-diff-bytes:
+    description: "The most diff to give the agent; past it, whole files are left out (and named)."
+    default: "300000"
+  max-labels:
+    description: "Triage: the most labels to apply."
+    default: "3"
+  github-token:
+    description: "The token to read the pull request or issue and post with. Needs pull-requests: write (review) or issues: write (triage)."
+    default: ${{ github.token }}
+
+outputs:
+  result:
+    description: "The review, or the triage comment."
+    value: ${{ steps.run.outputs.result }}
+  labels:
+    description: "Triage: the labels applied (or chosen, with post: false), comma-separated."
+    value: ${{ steps.run.outputs.labels }}
+  comment-url:
+    description: "The comment's URL, when one was posted."
+    value: ${{ steps.run.outputs.comment-url }}
+  cost:
+    description: "What the run cost, in dollars."
+    value: ${{ steps.run.outputs.cost }}
+
+runs:
+  using: composite
+  steps:
+    # action/setup.sh installs the release: the version input, else the
+    # version tag the workflow pinned this action to, else the latest
+    # with a notice; a release older than the first with "loopcraft
+    # github-action" is refused. It runs only what ships with this action
+    # (itself, action/install.sh, action/signing_keys.txt), and installs
+    # only after the release's signed checksums.txt verifies with those
+    # keys and the archive matches it. See the script's comment.
+    - name: Install loopcraft
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: bash "$GITHUB_ACTION_PATH/action/setup.sh"
+
+    # Inputs reach the program as environment variables, never pasted into
+    # the script, so a value cannot inject shell code.
+    - name: Run loopcraft
+      id: run
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_THINKING: ${{ inputs.thinking }}
+        INPUT_TOOLS: ${{ inputs.tools }}
+        INPUT_TIER: ${{ inputs.tier }}
+        INPUT_INSTRUCTIONS: ${{ inputs.instructions }}
+        INPUT_NUMBER: ${{ inputs.number }}
+        INPUT_POST: ${{ inputs.post }}
+        INPUT_MAX_DIFF_BYTES: ${{ inputs.max-diff-bytes }}
+        INPUT_MAX_LABELS: ${{ inputs.max-labels }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+      run: '"$RUNNER_TEMP/loopcraft-bin/loopcraft" github-action'

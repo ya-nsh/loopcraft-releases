@@ -1,0 +1,78 @@
+# The listing request for loopcraft's package index (registry/README.md).
+# Published from loopcraft's source repository (DIST-06); its field ids
+# are the index entry's fields, which a test there keeps in step.
+name: List a package
+description: Ask for a package to be added to loopcraft's package index, or a listing changed.
+title: "List package: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Fill in your package's entry. The maintainer checks that it installs and provides what you say, then adds it to the [index](https://github.com/ya-nsh/loopcraft-releases/blob/main/registry/README.md). Listing is not a review of your code, and the page says so.
+  - type: input
+    id: name
+    attributes:
+      label: name
+      description: 1 to 64 lowercase letters, digits and dashes.
+      placeholder: go-kit
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: source
+      description: "What `loopcraft install` takes: a git repository (git:host/path, an https or ssh URL), optionally pinned to a tag with @tag."
+      placeholder: git:github.com/acme/go-kit@v1.2.0
+    validations:
+      required: true
+  - type: input
+    id: description
+    attributes:
+      label: description
+      description: One line, at most 200 characters.
+      placeholder: "Skills for Go projects: tests, modules, linting."
+    validations:
+      required: true
+  - type: checkboxes
+    id: provides
+    attributes:
+      label: provides
+      description: The kinds of resource the package has.
+      options:
+        - label: extensions
+        - label: skills
+        - label: prompts
+        - label: themes
+    validations:
+      required: true
+  - type: input
+    id: tags
+    attributes:
+      label: tags
+      description: Optional. Up to 8 lowercase search words, comma-separated.
+      placeholder: go, testing
+  - type: input
+    id: homepage
+    attributes:
+      label: homepage
+      description: Optional. An https URL, such as the repository's.
+      placeholder: https://github.com/acme/go-kit
+  - type: input
+    id: license
+    attributes:
+      label: license
+      description: Optional. An SPDX identifier.
+      placeholder: MIT
+  - type: textarea
+    id: skills
+    attributes:
+      label: skills
+      description: "Optional. Per-skill metadata as a JSON array: name, and optionally version, description, sandbox (read-only, workspace-write or full-access), allowedTools, and eval, the badge `loopcraft skill eval --summary` prints. Attach the summary file it wrote so the receipt hash can be checked."
+      render: json
+  - type: checkboxes
+    id: checked
+    attributes:
+      label: Checked
+      options:
+        - label: "`loopcraft install <source>` installs the package in a scratch project, and `loopcraft list` shows what it provides."
+          required: true

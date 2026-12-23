@@ -1,0 +1,9 @@
+# The public keys that sign loopcraft releases (DIST-03). Every build
+# embeds this file, and "loopcraft update" installs only a release whose
+# checksums.txt is signed by one of these keys.
+#
+# One key per line: the standard base64 of a 32-byte ed25519 public key,
+# optionally followed by a space and a comment. To add one, see
+# docs/releasing.md#signing-releases and docs/adr/0007-release-signing.md.
+
+c2QHVAstkpyAq8kBrra7yCbqZ+HXSu6/Js8lvCVE08Y= release key 1, 2026-12-15
