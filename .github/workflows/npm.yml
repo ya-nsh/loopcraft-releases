@@ -1,0 +1,133 @@
+# Publishes a release to npm: @deva00/loopcraft and a package per platform
+# with its binary. It runs when a release is published here, and by hand
+# (Actions → npm → Run workflow) for a release that is out already.
+#
+# This file comes from loopcraft's source repository; a change made here is
+# overwritten by the next publish.
+#
+# npm lets this workflow publish through trusted publishing: each package
+# names this repository and npm.yml as its trusted publisher, so there is
+# no token to keep or renew. Only a package that is not on npm yet needs
+# one, as the NPM_TOKEN secret.
+name: npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The release to publish, such as 0.2.0
+        required: true
+      dry_run:
+        description: Build and test the packages without publishing them
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.version }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${TAG#v}
+          echo "version=$version" >>"$GITHUB_ENV"
+          gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir assets \
+            --pattern 'checksums.txt*' --pattern '*.tar.gz' --pattern '*.zip'
+      - name: check the signature and build the packages
+        run: |
+          node npm/build.mjs --version "$version" --assets assets --keys action/signing_keys.txt --out packages
+          mkdir tarballs
+          for d in packages/*/; do npm pack "./$d" --pack-destination tarballs; done
+      # A tar, since an artifact does not keep the binaries' modes.
+      - run: tar -cf packages.tar packages
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: packages.tar
+          retention-days: 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs
+          path: tarballs
+          retention-days: 5
+
+  # Installs what would be published, on each system it is for.
+  try:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, platform: linux-x64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          - { os: macos-latest, platform: darwin-arm64 }
+          - { os: windows-latest, platform: win32-x64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+      - name: install and run it
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          version=${TAG#v}
+          npm install -g "./deva00-loopcraft-$PLATFORM-$version.tgz" "./deva00-loopcraft-$version.tgz"
+          loopcraft --version | tee version.txt
+          grep -F "loopcraft $version " version.txt
+          echo hello >note.txt
+          loopcraft tool read note.txt | grep hello
+
+  publish:
+    needs: try
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # trusted publishing, and the provenance npm shows
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+      - run: tar -xf packages.tar
+      - name: publish
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npm install -g 'npm@^11.15.0'
+          if [ -n "$NPM_TOKEN" ]; then
+            # npm reads the variable itself; the token is not written down.
+            # shellcheck disable=SC2016
+            npm config set '//registry.npmjs.org/:_authToken' '${NPM_TOKEN}' --location=user
+          fi
+          node npm/publish.mjs packages
