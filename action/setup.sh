@@ -30,7 +30,7 @@ set -euo pipefail
 # min_version is the first release with "loopcraft github-action", the
 # program the Action runs. internal/ghaction's TestActionMinVersion keeps
 # it in step with CHANGELOG.md.
-min_version=0.1.2
+min_version=0.2.0
 
 releases=${LOOPCRAFT_RELEASES_URL:-https://github.com/ya-nsh/loopcraft-releases/releases}
 releases=${releases%/}
