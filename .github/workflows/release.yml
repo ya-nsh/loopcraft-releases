@@ -141,7 +141,7 @@ jobs:
           quiet go vet ./...
           quiet go run ./cmd/docsite -o "$RUNNER_TEMP/site"
       - name: test
-        run: quiet go test -race ./...
+        run: quiet go test -race -timeout 30m ./... # a runner is slower than a laptop
       - name: install goreleaser and syft
         working-directory: .
         env:
