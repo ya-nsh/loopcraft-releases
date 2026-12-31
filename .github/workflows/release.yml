@@ -1,0 +1,240 @@
+# Releases loopcraft: a new version, from "Run workflow" to the published
+# files, the Homebrew cask and npm.
+#
+#   gh workflow run release.yml --repo ya-nsh/loopcraft-releases -f version=patch
+#
+# Actions → release → Run workflow does the same from a phone. With
+# dry_run, everything is tested, built and checked, and nothing is
+# published or pushed.
+#
+# loopcraft's source is private and this repository's logs are not, so the
+# commands that read the source write to a file instead of the log. When
+# one fails, that file goes to the source repository's release-log branch.
+# No cache is saved either: anyone's pull request here could read it.
+#
+# The secrets are the release environment's, which only runs of the main
+# branch may use. SOURCE_DEPLOY_KEY and TAP_DEPLOY_KEY are deploy keys that
+# can write to the source repository and to the Homebrew tap, and to
+# nothing else. LOOPCRAFT_SIGNING_KEY signs checksums.txt; a dry run does
+# not need it.
+#
+# This file comes from loopcraft's source repository; a change made here is
+# overwritten by the next publish.
+name: release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: patch, minor, major, or a version such as 1.2.3
+        required: true
+        default: patch
+      dry_run:
+        description: Test and build everything without publishing it
+        type: boolean
+        default: false
+
+permissions:
+  contents: write # the release and its tag, in this repository
+  actions: write # starting npm.yml
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    defaults:
+      run:
+        shell: bash
+        working-directory: source
+    env:
+      RELEASE_LOG: ${{ github.workspace }}/release.log
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: public
+          fetch-depth: 0
+      # quiet runs a command with its output in the log file, and git-as
+      # runs git with one of the deploy keys.
+      - name: set up
+        working-directory: .
+        run: |
+          bin=$RUNNER_TEMP/bin
+          mkdir -p "$bin" source
+          cat >"$bin/quiet" <<'EOF'
+          #!/usr/bin/env bash
+          printf '\n$ %s\n' "$*" >>"$RELEASE_LOG"
+          "$@" >>"$RELEASE_LOG" 2>&1 && exit 0
+          echo "::error title=Release stopped::a command failed; its output is on the source repository's release-log branch"
+          exit 1
+          EOF
+          cat >"$bin/git-as" <<'EOF'
+          #!/usr/bin/env bash
+          # git-as <variable holding the key> <git arguments>
+          set -euo pipefail
+          [ -n "${!1:-}" ] || { echo "the $1 secret is not set"; exit 1; }
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "${!1}" >"$key"
+          shift
+          GIT_SSH_COMMAND="ssh -i $key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" git "$@"
+          EOF
+          chmod +x "$bin"/*
+          echo "$bin" >>"$GITHUB_PATH"
+          mkdir -p ~/.ssh
+          # GitHub's published host key (docs.github.com, "GitHub's SSH key fingerprints").
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' >>~/.ssh/known_hosts
+      - name: get the source
+        working-directory: .
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+        run: |
+          quiet git-as SOURCE_DEPLOY_KEY clone --branch main git@github.com:ya-nsh/loopcraft.git source
+          git -C source config user.name ya-nsh
+          git -C source config user.email 59408087+ya-nsh@users.noreply.github.com
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: source/go.mod
+          cache: false
+      - name: choose the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          released() { gh release view "$1" --repo "$GITHUB_REPOSITORY" --json tagName >/dev/null 2>&1; }
+          latest=$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          case $VERSION in
+          patch | minor | major)
+            if ! released "$latest"; then
+              echo "::error title=Unfinished release::$latest is tagged but was never released. Run this again with version ${latest#v} to finish it."
+              exit 1
+            fi
+            ;;
+          esac
+          if ! version=$(scripts/prepare-release.sh "$VERSION" 2>"$RUNNER_TEMP/why"); then
+            echo "::error title=No version to release::$(cat "$RUNNER_TEMP/why")"
+            exit 1
+          fi
+          if released "v$version"; then
+            echo "::error title=Released already::v$version is out already"
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_ENV"
+          echo "Version: $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          quiet scripts/release-notes.sh "$version"
+          scripts/release-notes.sh "$version" >"$RUNNER_TEMP/notes.md"
+      # GitHub does not let a run's own token push a workflow file.
+      - name: check that this repository's workflows are current
+        run: |
+          mkdir "$RUNNER_TEMP/files"
+          quiet go run ./cmd/publicrepo -root . -o "$RUNNER_TEMP/files"
+          if ! diff -rq "$RUNNER_TEMP/files/.github/workflows" ../public/.github/workflows >/dev/null; then
+            echo "::error title=Workflows out of date::publish the source repository's main branch here first (scripts/publish-public.sh), then run this again"
+            exit 1
+          fi
+      - name: vet and docs
+        run: |
+          quiet go vet ./...
+          quiet go run ./cmd/docsite -o "$RUNNER_TEMP/site"
+      - name: test
+        run: quiet go test -race ./...
+      - name: install goreleaser and syft
+        working-directory: .
+        env:
+          GOTOOLCHAIN: auto # they may need a newer Go than loopcraft
+        run: |
+          go install github.com/goreleaser/goreleaser/v2@v2.20.0
+          go install github.com/anchore/syft/cmd/syft@v1.42.3
+          go env GOPATH | sed 's,$,/bin,' >>"$GITHUB_PATH"
+      # Every file of the release, built, signed with a throwaway key and
+      # checked before anything leaves this machine.
+      - name: build and check a trial release
+        run: quiet scripts/snapshot.sh
+
+      # Each key that publishing needs is tried first: a release that
+      # stops half way has to be finished by hand.
+      - name: check that the deploy keys can push
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          quiet git-as SOURCE_DEPLOY_KEY push --dry-run origin "HEAD:refs/heads/release-check"
+          quiet git-as TAP_DEPLOY_KEY clone git@github.com:ya-nsh/homebrew-tap.git "$RUNNER_TEMP/tap"
+          quiet git-as TAP_DEPLOY_KEY -C "$RUNNER_TEMP/tap" push --dry-run origin HEAD:refs/heads/release-check
+      - name: check the signing key
+        if: ${{ !inputs.dry_run }}
+        env:
+          LOOPCRAFT_SIGNING_KEY: ${{ secrets.LOOPCRAFT_SIGNING_KEY }}
+        run: |
+          mode=$(go run ./internal/release/releasekey preflight 2>>"$RELEASE_LOG") || mode=
+          if [ "$mode" != sign ]; then
+            echo "::error title=No signing key::LOOPCRAFT_SIGNING_KEY is missing, or is not a key that installed copies trust"
+            exit 1
+          fi
+      - name: push the version to the source repository
+        if: ${{ !inputs.dry_run }}
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+        run: |
+          if ! git-as SOURCE_DEPLOY_KEY ls-remote --exit-code origin "refs/tags/v$version" >>"$RELEASE_LOG" 2>&1; then
+            quiet git-as SOURCE_DEPLOY_KEY push --atomic origin HEAD:refs/heads/main "refs/tags/v$version"
+          fi
+      # Before the release, which would otherwise make the tag itself on
+      # whatever this repository's main branch holds.
+      - name: publish the public files and tag them
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git -C ../public config user.name "github-actions[bot]"
+          git -C ../public config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          quiet scripts/publish-public.sh --tag "v$version" ../public
+      - name: release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: v${{ env.version }}
+          LOOPCRAFT_SIGNING_KEY: ${{ secrets.LOOPCRAFT_SIGNING_KEY }}
+        run: |
+          quiet goreleaser release --clean --release-notes "$RUNNER_TEMP/notes.md"
+          quiet go run ./internal/release/releasekey verify dist/checksums.txt
+          echo "Released: https://github.com/$GITHUB_REPOSITORY/releases/tag/v$version" >>"$GITHUB_STEP_SUMMARY"
+      # A release made with a run's own token starts no other workflow, so
+      # npm.yml is started here. It reports for itself.
+      - name: start the npm release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run npm.yml --repo "$GITHUB_REPOSITORY" --ref main -f version="$version"
+      - name: update the Homebrew tap
+        if: ${{ !inputs.dry_run }}
+        env:
+          TAP_DEPLOY_KEY: ${{ secrets.TAP_DEPLOY_KEY }}
+        run: |
+          tap=$RUNNER_TEMP/tap
+          mkdir -p "$tap/Casks"
+          cp dist/homebrew/Casks/loopcraft.rb "$tap/Casks/loopcraft.rb"
+          git -C "$tap" add Casks/loopcraft.rb
+          if ! git -C "$tap" diff --cached --quiet; then
+            quiet git -C "$tap" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Update loopcraft to v$version"
+            quiet git-as TAP_DEPLOY_KEY -C "$tap" push origin HEAD:main
+          fi
+
+      - name: keep the log where only the maintainer can read it
+        if: ${{ failure() }}
+        working-directory: .
+        env:
+          SOURCE_DEPLOY_KEY: ${{ secrets.SOURCE_DEPLOY_KEY }}
+        run: |
+          [ -s "$RELEASE_LOG" ] || exit 0
+          mkdir "$RUNNER_TEMP/log"
+          cp "$RELEASE_LOG" "$RUNNER_TEMP/log/release.log"
+          cd "$RUNNER_TEMP/log"
+          git init -q
+          git add release.log
+          git -c user.name=ya-nsh -c user.email=59408087+ya-nsh@users.noreply.github.com commit -q -m "Log of release run $GITHUB_RUN_ID"
+          git-as SOURCE_DEPLOY_KEY push -q -f git@github.com:ya-nsh/loopcraft.git HEAD:refs/heads/release-log >/dev/null 2>&1 ||
+            echo "::warning::the log could not be stored"
