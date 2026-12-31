@@ -5,9 +5,11 @@
 //   node npm/publish.mjs <dir> [--dry-run]
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
-const dir = process.argv[2];
+// Absolute: npm takes a relative "packages/x" for the GitHub repository
+// packages/x, not for the folder.
+const dir = resolve(process.argv[2]);
 const dryRun = process.argv.includes("--dry-run");
 const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 
